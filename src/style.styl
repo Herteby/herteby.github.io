@@ -12,10 +12,6 @@ red = #AA0000
 cyan = #55FFFF
 yellow = #FFFF55
 
-// Everything is laid out in "VGA pixels" and then the whole page is scaled
-// up 2x with nearest-neighbour filtering.
-scale = 2
-
 row(spacing)
   display flex
   flex-direction row
@@ -30,7 +26,6 @@ col(spacing)
 
 html
   height 100%
-  zoom scale
   background black
   image-rendering pixelated
   image-rendering crisp-edges
@@ -117,8 +112,14 @@ a
   row(18px)
   align-items center
   .avatar
+    display block
+    flex-shrink 0
     width 96px
     height 96px
+    canvas
+      display block
+      width 100%
+      height 100%
   .stuff
     col(0)
     h1
@@ -146,10 +147,31 @@ a
       &::before
         content '- '
 
-// Phones: skip the 2x upscale so there is room for some text.
-@media (max-width 900px)
-  html
-    zoom 1
+.terminal
+  .hint
+    color gray
+    margin-bottom 16px
+  .line
+    white-space pre-wrap
+  .current
+    position relative
+    display block
+    cursor text
+    white-space pre-wrap
+    .typed
+      color white
+    input
+      position absolute
+      inset 0
+      width 100%
+      opacity 0
+      border 0
+      padding 0
+      font inherit
+      background transparent
+      color transparent
+
+@media (max-width 600px)
   .repos .repo
     flex-direction column
     margin-bottom 8px

@@ -4,7 +4,8 @@ import Browser exposing (Document, UrlRequest(..))
 import Browser.Events
 import Browser.Navigation as Nav exposing (Key)
 import Html exposing (..)
-import Html.Attributes exposing (attribute, class, href, src)
+import Html.Attributes exposing (attribute, class, href, id, spellcheck, value)
+import Html.Events exposing (onInput, preventDefaultOn)
 import Http exposing (Error(..))
 import Json.Decode as Decode exposing (Decoder)
 import Process
@@ -28,6 +29,8 @@ type alias Model =
     , user : RemoteData Http.Error User
     , repos : RemoteData Http.Error (List Repo)
     , step : Int
+    , input : String
+    , history : List String
     }
 
 
@@ -38,6 +41,9 @@ type Msg
     | GotRepos (RemoteData Http.Error (List Repo))
     | Tick
     | Skip
+    | Input String
+    | Submit
+    | Complete
 
 
 type alias User =
@@ -83,6 +89,8 @@ init flags _ key =
       , user = Loading
       , repos = Loading
       , step = 0
+      , input = ""
+      , history = []
       }
     , Cmd.batch
         [ Http.get
@@ -184,6 +192,131 @@ update msg model =
         Skip ->
             ( { model | step = max model.step (postLength + bootDelay - 1) }, Cmd.none )
 
+        Input string ->
+            ( { model | input = string }, Cmd.none )
+
+        Submit ->
+            runCommand model
+
+        Complete ->
+            complete model
+
+
+
+-- COMMAND LINE
+
+
+promptText : String
+promptText =
+    "C:\\HERTEBY>"
+
+
+{-| Every name you can type at the prompt, with the URL it opens.
+-}
+targets : Model -> List ( String, String )
+targets model =
+    case ( model.user, model.repos ) of
+        ( Success user, Success repos ) ->
+            let
+                ( withPages, other ) =
+                    partitionRepos repos
+            in
+            List.map (\repo -> ( repo.name, pagesUrl user repo )) withPages
+                ++ List.map (\repo -> ( repo.name, repoUrl user repo )) other
+
+        _ ->
+            []
+
+
+matching : (String -> String -> Bool) -> String -> Model -> List ( String, String )
+matching test typed model =
+    List.filter (\( name, _ ) -> test (String.toLower typed) (String.toLower name)) (targets model)
+
+
+runCommand : Model -> ( Model, Cmd Msg )
+runCommand model =
+    let
+        typed =
+            String.trim model.input
+
+        command =
+            String.toUpper typed
+
+        print lines =
+            ( { model | input = "", history = model.history ++ (promptText ++ model.input) :: lines }, Cmd.none )
+    in
+    if typed == "" then
+        print []
+
+    else if command == "CLS" then
+        ( { model | input = "", history = [] }, Cmd.none )
+
+    else if command == "HELP" then
+        print
+            [ "<name>   Open a page or repository"
+            , "DIR      List everything you can open"
+            , "CLS      Clear the screen"
+            , "HELP     Show this list"
+            , "TAB completes names."
+            ]
+
+    else if command == "DIR" || command == "LS" then
+        print (List.map Tuple.first (targets model) ++ [ String.fromInt (List.length (targets model)) ++ " item(s)" ])
+
+    else
+        case matching (==) typed model of
+            ( name, url ) :: _ ->
+                let
+                    ( next, _ ) =
+                        print [ "Loading " ++ name ++ "..." ]
+                in
+                ( next, Nav.load url )
+
+            [] ->
+                print [ "Bad command or file name" ]
+
+
+complete : Model -> ( Model, Cmd Msg )
+complete model =
+    let
+        typed =
+            String.trimLeft model.input
+    in
+    case List.map Tuple.first (matching String.startsWith typed model) of
+        [] ->
+            ( model, Cmd.none )
+
+        [ name ] ->
+            ( { model | input = name }, Cmd.none )
+
+        (first :: _) as names ->
+            let
+                common =
+                    List.foldl commonPrefix first names
+            in
+            if String.length common > String.length typed then
+                ( { model | input = common }, Cmd.none )
+
+            else
+                ( { model | history = model.history ++ (promptText ++ model.input) :: [ String.join "  " names ] }
+                , Cmd.none
+                )
+
+
+commonPrefix : String -> String -> String
+commonPrefix a b =
+    List.map2 Tuple.pair (String.toList a) (String.toList b)
+        |> List.foldl
+            (\( x, y ) ( acc, same ) ->
+                if same && Char.toLower x == Char.toLower y then
+                    ( acc ++ String.fromChar x, True )
+
+                else
+                    ( acc, False )
+            )
+            ( "", True )
+        |> Tuple.first
+
 
 
 -- VIEW
@@ -195,7 +328,7 @@ view model =
     , body =
         [ case ( isBooted model, model.user, model.repos ) of
             ( True, Success user, Success repos ) ->
-                viewPage user repos
+                viewPage model user repos
 
             _ ->
                 viewPost model
@@ -354,29 +487,82 @@ logo =
         (List.concatMap bar (List.range 0 (rows - 1)) ++ cutout)
 
 
-viewPage : User -> List Repo -> Html Msg
-viewPage user repos =
+partitionRepos : List Repo -> ( List Repo, List Repo )
+partitionRepos repos =
+    repos
+        |> List.filter (not << .fork)
+        |> List.sortBy (negate << .stars)
+        |> List.partition .hasPages
+
+
+pagesUrl : User -> Repo -> String
+pagesUrl user repo =
+    "https://" ++ user.blogUrl ++ "/" ++ repo.name
+
+
+repoUrl : User -> Repo -> String
+repoUrl user repo =
+    user.url ++ "/" ++ repo.name
+
+
+viewPage : Model -> User -> List Repo -> Html Msg
+viewPage model user repos =
     let
         ( withPages, other ) =
-            repos
-                |> List.filter (not << .fork)
-                |> List.sortBy (negate << .stars)
-                |> List.partition .hasPages
+            partitionRepos repos
     in
     divClass "page"
-        [ div [ class "prompt" ] [ text "C:\\HERTEBY>TYPE README.TXT" ]
+        [ div [ class "prompt" ] [ text (promptText ++ "TYPE README.TXT") ]
         , divClass "profile"
-            [ img [ src (user.avatarUrl ++ "&s=96"), class "avatar" ] []
+            [ node "dither-img" [ attribute "src" (user.avatarUrl ++ "&s=96"), class "avatar" ] []
             , divClass "stuff"
                 [ a [ href user.url ] [ h1 [] [ text user.name ] ]
-                , div [] [ text user.bio ]
+                , div [] [ text (String.replace " at SAVR" "" user.bio) ]
                 , div [] [ text user.location ]
                 ]
             ]
-        , viewRepos "Pages" (\repo -> "https://" ++ user.blogUrl ++ "/" ++ repo.name) withPages
-        , viewRepos "Repos" (\repo -> user.url ++ "/" ++ repo.name) other
-        , div [ class "prompt" ] [ text "C:\\HERTEBY>", cursor ]
+        , viewRepos "Pages" (pagesUrl user) withPages
+        , viewRepos "Repos" (repoUrl user) other
+        , viewTerminal model
         ]
+
+
+viewTerminal : Model -> Html Msg
+viewTerminal model =
+    div [ class "terminal" ]
+        [ div [ class "hint" ] [ text "Type a name and press ENTER to open it, or HELP for commands." ]
+        , div [] (List.map (\l -> div [ class "line" ] [ text l ]) model.history)
+        , label [ class "prompt current" ]
+            [ text promptText
+            , span [ class "typed" ] [ text model.input ]
+            , cursor
+            , input
+                [ id "prompt"
+                , value model.input
+                , onInput Input
+                , preventDefaultOn "keydown" (Decode.andThen keyToMsg (Decode.field "key" Decode.string))
+                , attribute "autocomplete" "off"
+                , attribute "autocapitalize" "off"
+                , attribute "autocorrect" "off"
+                , spellcheck False
+                , attribute "aria-label" "Command prompt"
+                ]
+                []
+            ]
+        ]
+
+
+keyToMsg : String -> Decoder ( Msg, Bool )
+keyToMsg key =
+    case key of
+        "Enter" ->
+            Decode.succeed ( Submit, True )
+
+        "Tab" ->
+            Decode.succeed ( Complete, True )
+
+        _ ->
+            Decode.fail "not handled"
 
 
 viewRepos : String -> (Repo -> String) -> List Repo -> Html msg
